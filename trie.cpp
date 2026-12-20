@@ -10,48 +10,51 @@ using namespace std;
 // Result helpers (shared by complete, suggest, tests and benchmarks)
 // ======================================================================
 
-bool isValidWord(const char* w) {
-    int n = strlen(w);
-    if (n < 1 || n > MAXLEN) return false;
-    for (int i = 0; i < n; i++)
-        if (w[i] < 'a' || w[i] > 'z') return false;
+bool isValidWord(const char* word) {
+    int wordLength = strlen(word);
+    if (wordLength < 1 || wordLength > MAXLEN) return false;
+    for (int letterIndex = 0; letterIndex < wordLength; letterIndex++)
+        if (word[letterIndex] < 'a' || word[letterIndex] > 'z') return false;
     return true;
 }
 
 // smaller distance wins, then higher frequency, then alphabetical order
-bool matchBetter(const Match& a, const Match& b) {
-    if (a.dist != b.dist) return a.dist < b.dist;
-    if (a.freq != b.freq) return a.freq > b.freq;
-    return strcmp(a.word, b.word) < 0;
+bool matchBetter(const Match& firstMatch, const Match& secondMatch) {
+    if (firstMatch.dist != secondMatch.dist) return firstMatch.dist < secondMatch.dist;
+    if (firstMatch.freq != secondMatch.freq) return firstMatch.freq > secondMatch.freq;
+    return strcmp(firstMatch.word, secondMatch.word) < 0;
 }
 
-// Insert one candidate into out[0..n) keeping only the best k, sorted best-first.
-void offerMatch(Match out[], int& n, int k, const char* word, int freq, int dist) {
+// Insert a candidate, retaining at most maxMatches in best-first order.
+void offerMatch(Match matches[], int& matchCount, int maxMatches,
+                const char* candidateWord, int frequency, int editDistance) {
     // quick reject: list is full and this candidate is clearly worse than the last one
-    if (n == k) {
-        const Match& last = out[n - 1];
-        if (dist > last.dist || (dist == last.dist && freq < last.freq)) return;
+    if (matchCount == maxMatches) {
+        const Match& lastMatch = matches[matchCount - 1];
+        if (editDistance > lastMatch.dist ||
+            (editDistance == lastMatch.dist && frequency < lastMatch.freq)) return;
     }
-    Match m;
-    strcpy(m.word, word);
-    m.freq = freq;
-    m.dist = dist;
+    Match candidateMatch;
+    strcpy(candidateMatch.word, candidateWord);
+    candidateMatch.freq = frequency;
+    candidateMatch.dist = editDistance;
 
-    int pos;
-    if (n < k) {
-        pos = n;
-        n++;
-    } else if (matchBetter(m, out[n - 1])) {
-        pos = n - 1;                      // replace the worst one
+    int insertionIndex;
+    if (matchCount < maxMatches) {
+        insertionIndex = matchCount;
+        matchCount++;
+    } else if (matchBetter(candidateMatch, matches[matchCount - 1])) {
+        insertionIndex = matchCount - 1;  // replace the worst one
     } else {
         return;
     }
-    out[pos] = m;
-    while (pos > 0 && matchBetter(out[pos], out[pos - 1])) {   // bubble up
-        Match t = out[pos];
-        out[pos] = out[pos - 1];
-        out[pos - 1] = t;
-        pos--;
+    matches[insertionIndex] = candidateMatch;
+    while (insertionIndex > 0 &&
+           matchBetter(matches[insertionIndex], matches[insertionIndex - 1])) {
+        Match displacedMatch = matches[insertionIndex];
+        matches[insertionIndex] = matches[insertionIndex - 1];
+        matches[insertionIndex - 1] = displacedMatch;
+        insertionIndex--;
     }
 }
 
@@ -59,89 +62,94 @@ void offerMatch(Match out[], int& n, int k, const char* word, int freq, int dist
 // Node helpers
 // ======================================================================
 
-// Build one node holding a COPY of the first len letters of s.
-static Node* makeNode(const char* s, int len, int freq) {
-    Node* n = new Node;
-    n->label = new char[len + 1];
-    for (int i = 0; i < len; i++) n->label[i] = s[i];
-    n->label[len] = '\0';
-    n->labelLen = len;
-    n->freq = freq;
-    n->firstChild = nullptr;
-    n->nextSibling = nullptr;
-    return n;
+// Build one node holding a copy of the first labelLength characters of labelText.
+static Node* makeNode(const char* labelText, int labelLength, int frequency) {
+    Node* node = new Node;
+    node->label = new char[labelLength + 1];
+    for (int letterIndex = 0; letterIndex < labelLength; letterIndex++)
+        node->label[letterIndex] = labelText[letterIndex];
+    node->label[labelLength] = '\0';
+    node->labelLen = labelLength;
+    node->freq = frequency;
+    node->firstChild = nullptr;
+    node->nextSibling = nullptr;
+    return node;
 }
 
 // How many letters at the start of label match the start of word?
-static int commonLen(const char* label, int labelLen, const char* word) {
-    int k = 0;
-    while (k < labelLen && word[k] != '\0' && label[k] == word[k]) k++;
-    return k;
+static int commonLen(const char* edgeLabel, int edgeLabelLength, const char* wordSuffix) {
+    int commonLength = 0;
+    while (commonLength < edgeLabelLength && wordSuffix[commonLength] != '\0' &&
+           edgeLabel[commonLength] == wordSuffix[commonLength]) commonLength++;
+    return commonLength;
 }
 
-static void freeSubtree(Node* n) {
-    Node* c = n->firstChild;
-    while (c != nullptr) {
-        Node* next = c->nextSibling;
-        freeSubtree(c);
-        c = next;
+static void freeSubtree(Node* node) {
+    Node* childNode = node->firstChild;
+    while (childNode != nullptr) {
+        Node* nextSibling = childNode->nextSibling;
+        freeSubtree(childNode);
+        childNode = nextSibling;
     }
-    delete[] n->label;
-    delete n;
+    delete[] node->label;
+    delete node;
 }
 
-// Cut node c after k letters. The tail becomes c's only child:
-//   before:  c("car", freq 5)
-//   after :  c("ca", freq 0) -> rest("r", freq 5)
-static void splitEdge(Node* c, int k) {
-    Node* rest = makeNode(c->label + k, c->labelLen - k, c->freq);
-    rest->firstChild = c->firstChild;
+// Split an edge after splitLength letters, placing its suffix in a child node.
+static void splitEdge(Node* node, int splitLength) {
+    Node* suffixNode = makeNode(node->label + splitLength,
+                                node->labelLen - splitLength, node->freq);
+    suffixNode->firstChild = node->firstChild;
 
-    char* head = new char[k + 1];
-    for (int j = 0; j < k; j++) head[j] = c->label[j];
-    head[k] = '\0';
-    delete[] c->label;
-    c->label = head;
-    c->labelLen = k;
-    c->freq = 0;
-    c->firstChild = rest;
+    char* prefixLabel = new char[splitLength + 1];
+    for (int letterIndex = 0; letterIndex < splitLength; letterIndex++)
+        prefixLabel[letterIndex] = node->label[letterIndex];
+    prefixLabel[splitLength] = '\0';
+    delete[] node->label;
+    node->label = prefixLabel;
+    node->labelLen = splitLength;
+    node->freq = 0;
+    node->firstChild = suffixNode;
 }
 
-// p has exactly one child ch: glue them into one node (reverse of splitEdge).
-//   before:  p("ca", freq 0) -> ch("re", freq 4)
-//   after :  p("care", freq 4)
-static void mergeWithChild(Node* p) {
-    Node* ch = p->firstChild;
-    int newLen = p->labelLen + ch->labelLen;
-    char* nl = new char[newLen + 1];
-    for (int j = 0; j < p->labelLen; j++) nl[j] = p->label[j];
-    for (int j = 0; j < ch->labelLen; j++) nl[p->labelLen + j] = ch->label[j];
-    nl[newLen] = '\0';
+// Merge a node with its only child (the reverse of splitEdge).
+static void mergeWithChild(Node* parentNode) {
+    Node* onlyChild = parentNode->firstChild;
+    int mergedLabelLength = parentNode->labelLen + onlyChild->labelLen;
+    char* mergedLabel = new char[mergedLabelLength + 1];
+    for (int letterIndex = 0; letterIndex < parentNode->labelLen; letterIndex++)
+        mergedLabel[letterIndex] = parentNode->label[letterIndex];
+    for (int letterIndex = 0; letterIndex < onlyChild->labelLen; letterIndex++)
+        mergedLabel[parentNode->labelLen + letterIndex] = onlyChild->label[letterIndex];
+    mergedLabel[mergedLabelLength] = '\0';
 
-    delete[] p->label;
-    p->label = nl;
-    p->labelLen = newLen;
-    p->freq = ch->freq;
-    p->firstChild = ch->firstChild;   // p keeps its own nextSibling
+    delete[] parentNode->label;
+    parentNode->label = mergedLabel;
+    parentNode->labelLen = mergedLabelLength;
+    parentNode->freq = onlyChild->freq;
+    parentNode->firstChild = onlyChild->firstChild;   // parent keeps its own nextSibling
 
-    delete[] ch->label;
-    delete ch;
+    delete[] onlyChild->label;
+    delete onlyChild;
 }
 
 // Node whose full path is exactly word (must end on a node boundary), else nullptr.
-static Node* findNode(Node* root, const char* word) {
-    int wlen = strlen(word);
-    Node* cur = root;
-    int i = 0;
-    while (i < wlen) {
-        Node* c = cur->firstChild;
-        while (c != nullptr && c->label[0] < word[i]) c = c->nextSibling;
-        if (c == nullptr || c->label[0] != word[i]) return nullptr;
-        if (commonLen(c->label, c->labelLen, word + i) < c->labelLen) return nullptr;
-        i += c->labelLen;
-        cur = c;
+static Node* findNode(Node* startNode, const char* word) {
+    int wordLength = strlen(word);
+    Node* currentNode = startNode;
+    int matchedLength = 0;
+    while (matchedLength < wordLength) {
+        Node* childNode = currentNode->firstChild;
+        while (childNode != nullptr && childNode->label[0] < word[matchedLength])
+            childNode = childNode->nextSibling;
+        if (childNode == nullptr || childNode->label[0] != word[matchedLength])
+            return nullptr;
+        if (commonLen(childNode->label, childNode->labelLen, word + matchedLength) <
+            childNode->labelLen) return nullptr;
+        matchedLength += childNode->labelLen;
+        currentNode = childNode;
     }
-    return cur;
+    return currentNode;
 }
 
 // ======================================================================
@@ -151,205 +159,241 @@ static Node* findNode(Node* root, const char* word) {
 Trie::Trie() { root = makeNode("", 0, 0); }
 Trie::~Trie() { freeSubtree(root); }
 
-bool Trie::insert(const char* word, int freq) {
-    if (!isValidWord(word) || freq <= 0) return false;
-    int wlen = strlen(word);
-    Node* cur = root;       // node whose children we are searching
-    int i = 0;              // how many letters of word are already matched
+bool Trie::insert(const char* word, int frequency) {
+    if (!isValidWord(word) || frequency <= 0) return false;
+    int wordLength = strlen(word);
+    Node* currentNode = root;
+    int matchedLength = 0;
 
     while (true) {
-        // 1. find the first child whose first letter is >= word[i]
-        Node* prev = nullptr;
-        Node* c = cur->firstChild;
-        while (c != nullptr && c->label[0] < word[i]) {
-            prev = c;
-            c = c->nextSibling;
+        // Find the first child whose initial letter is at least the next word letter.
+        Node* previousSibling = nullptr;
+        Node* childNode = currentNode->firstChild;
+        while (childNode != nullptr && childNode->label[0] < word[matchedLength]) {
+            previousSibling = childNode;
+            childNode = childNode->nextSibling;
         }
 
-        // 2. no child starts with word[i]: add a leaf in sorted position
-        if (c == nullptr || c->label[0] != word[i]) {
-            Node* leaf = makeNode(word + i, wlen - i, freq);
-            leaf->nextSibling = c;
-            if (prev == nullptr) cur->firstChild = leaf;
-            else                 prev->nextSibling = leaf;
+        // No child starts with the next word letter: add a leaf in sorted position.
+        if (childNode == nullptr || childNode->label[0] != word[matchedLength]) {
+            Node* newLeaf = makeNode(word + matchedLength,
+                                     wordLength - matchedLength, frequency);
+            newLeaf->nextSibling = childNode;
+            if (previousSibling == nullptr) currentNode->firstChild = newLeaf;
+            else                            previousSibling->nextSibling = newLeaf;
             return true;
         }
 
-        // 3. a child matches the first letter: how far does it match?
-        int k = commonLen(c->label, c->labelLen, word + i);
-        if (k < c->labelLen) splitEdge(c, k);
+        // A child matches the first letter; check how much of its label matches.
+        int commonLength = commonLen(childNode->label, childNode->labelLen,
+                                     word + matchedLength);
+        if (commonLength < childNode->labelLen) splitEdge(childNode, commonLength);
 
-        // 4. c's label now fully matches the next k letters of word
-        i += k;
-        if (i == wlen) {
-            c->freq = freq;
+        matchedLength += commonLength;
+        if (matchedLength == wordLength) {
+            childNode->freq = frequency;
             return true;
         }
-        cur = c;
+        currentNode = childNode;
     }
 }
 
 int Trie::getFreq(const char* word) const {
     if (!isValidWord(word)) return 0;
-    const Node* n = findNode(root, word);
-    return (n != nullptr) ? n->freq : 0;
+    const Node* matchingNode = findNode(root, word);
+    return (matchingNode != nullptr) ? matchingNode->freq : 0;
 }
 
 bool Trie::contains(const char* word) const { return getFreq(word) > 0; }
 
 bool Trie::bump(const char* word) {
     if (!isValidWord(word)) return false;
-    Node* n = findNode(root, word);
-    if (n == nullptr || n->freq == 0) return false;
-    n->freq++;
+    Node* matchingNode = findNode(root, word);
+    if (matchingNode == nullptr || matchingNode->freq == 0) return false;
+    matchingNode->freq++;
     return true;
 }
 
 bool Trie::erase(const char* word) {
     if (!isValidWord(word)) return false;
-    int wlen = strlen(word);
+    int wordLength = strlen(word);
 
-    // walk down, remembering the node (n), its parent and its left sibling (prev)
-    Node* parent = nullptr;
-    Node* prev = nullptr;
-    Node* n = nullptr;
-    Node* cur = root;
-    int i = 0;
-    while (i < wlen) {
-        Node* pv = nullptr;
-        Node* c = cur->firstChild;
-        while (c != nullptr && c->label[0] < word[i]) {
-            pv = c;
-            c = c->nextSibling;
+    // Remember the target node, its parent, and its previous sibling while descending.
+    Node* parentNode = nullptr;
+    Node* previousSibling = nullptr;
+    Node* targetNode = nullptr;
+    Node* currentNode = root;
+    int matchedLength = 0;
+    while (matchedLength < wordLength) {
+        Node* previousChild = nullptr;
+        Node* childNode = currentNode->firstChild;
+        while (childNode != nullptr && childNode->label[0] < word[matchedLength]) {
+            previousChild = childNode;
+            childNode = childNode->nextSibling;
         }
-        if (c == nullptr || c->label[0] != word[i]) return false;
-        if (commonLen(c->label, c->labelLen, word + i) < c->labelLen) return false;
-        parent = cur;
-        prev = pv;
-        n = c;
-        i += c->labelLen;
-        cur = c;
+        if (childNode == nullptr || childNode->label[0] != word[matchedLength]) return false;
+        if (commonLen(childNode->label, childNode->labelLen, word + matchedLength) <
+            childNode->labelLen) return false;
+        parentNode = currentNode;
+        previousSibling = previousChild;
+        targetNode = childNode;
+        matchedLength += childNode->labelLen;
+        currentNode = childNode;
     }
-    if (n == nullptr || n->freq == 0) return false;
+    if (targetNode == nullptr || targetNode->freq == 0) return false;
 
-    n->freq = 0;   // no longer a word
+    targetNode->freq = 0;
 
-    if (n->firstChild == nullptr) {
+    if (targetNode->firstChild == nullptr) {
         // leaf: remove it from the parent's child list
-        if (prev == nullptr) parent->firstChild = n->nextSibling;
-        else                 prev->nextSibling = n->nextSibling;
-        delete[] n->label;
-        delete n;
+        if (previousSibling == nullptr) parentNode->firstChild = targetNode->nextSibling;
+        else                            previousSibling->nextSibling = targetNode->nextSibling;
+        delete[] targetNode->label;
+        delete targetNode;
         // the parent may now be a non-word with a single child: merge them
-        if (parent != root && parent->freq == 0 &&
-            parent->firstChild != nullptr && parent->firstChild->nextSibling == nullptr)
-            mergeWithChild(parent);
-    } else if (n->firstChild->nextSibling == nullptr) {
+        if (parentNode != root && parentNode->freq == 0 &&
+            parentNode->firstChild != nullptr &&
+            parentNode->firstChild->nextSibling == nullptr)
+            mergeWithChild(parentNode);
+    } else if (targetNode->firstChild->nextSibling == nullptr) {
         // non-word with exactly one child: merge them
-        mergeWithChild(n);
+        mergeWithChild(targetNode);
     }
     // else: 2+ children, it stays as a branch point
     return true;
 }
 
 // ======================================================================
-// complete(prefix, k)
+// complete(prefix, maxMatches)
 // ======================================================================
 
-// DFS over the subtree of n. buf holds the word spelled so far (length blen).
-static void collect(const Node* n, char* buf, int blen, int k, Match out[], int& cnt) {
-    if (n->freq > 0) offerMatch(out, cnt, k, buf, n->freq, 0);
-    for (const Node* c = n->firstChild; c != nullptr; c = c->nextSibling) {
-        for (int j = 0; j < c->labelLen; j++) buf[blen + j] = c->label[j];
-        buf[blen + c->labelLen] = '\0';
-        collect(c, buf, blen + c->labelLen, k, out, cnt);
+// DFS over a subtree. currentWordBuffer holds the path spelled so far.
+static void collect(const Node* node, char* currentWordBuffer, int wordLength,
+                    int maxMatches, Match matches[], int& matchCount) {
+    if (node->freq > 0)
+        offerMatch(matches, matchCount, maxMatches, currentWordBuffer, node->freq, 0);
+    for (const Node* childNode = node->firstChild; childNode != nullptr;
+         childNode = childNode->nextSibling) {
+        for (int labelIndex = 0; labelIndex < childNode->labelLen; labelIndex++)
+            currentWordBuffer[wordLength + labelIndex] = childNode->label[labelIndex];
+        currentWordBuffer[wordLength + childNode->labelLen] = '\0';
+        collect(childNode, currentWordBuffer, wordLength + childNode->labelLen,
+                maxMatches, matches, matchCount);
     }
 }
 
-int Trie::complete(const char* prefix, int k, Match out[]) const {
-    int plen = strlen(prefix);
-    if (k <= 0 || (plen > 0 && !isValidWord(prefix))) return 0;
+int Trie::complete(const char* prefix, int maxMatches, Match matches[]) const {
+    int prefixLength = strlen(prefix);
+    if (maxMatches <= 0 || (prefixLength > 0 && !isValidWord(prefix))) return 0;
 
-    char buf[MAXLEN + 2];
-    buf[0] = '\0';
-    int blen = 0;
-    int i = 0;                       // letters of prefix matched so far
-    const Node* start = root;
+    char currentWordBuffer[MAXLEN + 2];
+    currentWordBuffer[0] = '\0';
+    int wordLength = 0;
+    int matchedPrefixLength = 0;
+    const Node* subtreeRoot = root;
 
-    while (i < plen) {
-        const Node* c = start->firstChild;
-        while (c != nullptr && c->label[0] < prefix[i]) c = c->nextSibling;
-        if (c == nullptr || c->label[0] != prefix[i]) return 0;
+    while (matchedPrefixLength < prefixLength) {
+        const Node* childNode = subtreeRoot->firstChild;
+        while (childNode != nullptr &&
+               childNode->label[0] < prefix[matchedPrefixLength])
+            childNode = childNode->nextSibling;
+        if (childNode == nullptr ||
+            childNode->label[0] != prefix[matchedPrefixLength]) return 0;
 
-        int m = commonLen(c->label, c->labelLen, prefix + i);
+        int commonLength = commonLen(childNode->label, childNode->labelLen,
+                                     prefix + matchedPrefixLength);
         // mismatch inside the label before the prefix ended: nothing matches
-        if (m < c->labelLen && i + m < plen) return 0;
+        if (commonLength < childNode->labelLen &&
+            matchedPrefixLength + commonLength < prefixLength) return 0;
 
         // either the whole label matched, or the prefix ended in the middle of it
-        for (int j = 0; j < c->labelLen; j++) buf[blen + j] = c->label[j];
-        blen += c->labelLen;
-        buf[blen] = '\0';
-        i += m;
-        start = c;
+        for (int labelIndex = 0; labelIndex < childNode->labelLen; labelIndex++)
+            currentWordBuffer[wordLength + labelIndex] = childNode->label[labelIndex];
+        wordLength += childNode->labelLen;
+        currentWordBuffer[wordLength] = '\0';
+        matchedPrefixLength += commonLength;
+        subtreeRoot = childNode;
     }
 
-    int cnt = 0;
-    collect(start, buf, blen, k, out, cnt);
-    return cnt;
+    int matchCount = 0;
+    collect(subtreeRoot, currentWordBuffer, wordLength,
+            maxMatches, matches, matchCount);
+    return matchCount;
 }
 
 // ======================================================================
-// suggest(typo, maxEdits, k)  - Levenshtein DFS, one DP row per letter
+// suggest(inputWord, maxEditDistance, maxMatches) - Levenshtein DFS
 // ======================================================================
 
-// cur = DP row after adding letter ch at the given depth, computed from prev row.
-// row[j] = edit distance between (word so far) and the first j letters of typo.
-static void computeRow(const int* prev, int* cur, char ch, const char* typo, int tlen, int depth) {
-    cur[0] = depth;
-    for (int j = 1; j <= tlen; j++) {
-        int cost = (typo[j - 1] == ch) ? 0 : 1;
-        int best = prev[j - 1] + cost;                  // match / substitute
-        if (prev[j] + 1 < best) best = prev[j] + 1;     // ch is an extra letter
-        if (cur[j - 1] + 1 < best) best = cur[j - 1] + 1;  // typo letter is missing
-        cur[j] = best;
+// currentRow is the DP row after appending currentLetter to the trie path.
+static void computeRow(const int* previousRow, int* currentRow, char currentLetter,
+                       const char* inputWord, int inputWordLength, int wordLength) {
+    currentRow[0] = wordLength;
+    for (int prefixLength = 1; prefixLength <= inputWordLength; prefixLength++) {
+        int substitutionCost =
+            (inputWord[prefixLength - 1] == currentLetter) ? 0 : 1;
+        int minimumDistance =
+            previousRow[prefixLength - 1] + substitutionCost;
+        if (previousRow[prefixLength] + 1 < minimumDistance)
+            minimumDistance = previousRow[prefixLength] + 1;
+        if (currentRow[prefixLength - 1] + 1 < minimumDistance)
+            minimumDistance = currentRow[prefixLength - 1] + 1;
+        currentRow[prefixLength] = minimumDistance;
     }
 }
 
-// rows[d] is the DP row for the first d letters of the current path.
-// n's label has already been consumed: buf holds depth letters, rows[depth] is valid.
-static void walk(const Node* n, int depth, char* buf, const char* typo, int tlen,
-                 int maxEdits, int k, Match out[], int& cnt, int (*rows)[MAXLEN + 1]) {
-    buf[depth] = '\0';
-    if (n->freq > 0 && rows[depth][tlen] <= maxEdits)
-        offerMatch(out, cnt, k, buf, n->freq, rows[depth][tlen]);
+// distanceRows[length] stores distances for the first length letters of the current path.
+static void walk(const Node* node, int wordLength, char* currentWordBuffer,
+                 const char* inputWord, int inputWordLength, int maxEditDistance,
+                 int maxMatches, Match matches[], int& matchCount,
+                 int (*distanceRows)[MAXLEN + 1]) {
+    currentWordBuffer[wordLength] = '\0';
+    if (node->freq > 0 &&
+        distanceRows[wordLength][inputWordLength] <= maxEditDistance) {
+        offerMatch(matches, matchCount, maxMatches, currentWordBuffer, node->freq,
+                   distanceRows[wordLength][inputWordLength]);
+    }
 
-    for (const Node* c = n->firstChild; c != nullptr; c = c->nextSibling) {
-        int d = depth;
-        bool alive = true;
-        for (int j = 0; j < c->labelLen && alive; j++) {
-            buf[d] = c->label[j];
-            computeRow(rows[d], rows[d + 1], c->label[j], typo, tlen, d + 1);
-            d++;
-            int mn = rows[d][0];                         // smallest value in the row
-            for (int t = 1; t <= tlen; t++)
-                if (rows[d][t] < mn) mn = rows[d][t];
-            if (mn > maxEdits) alive = false;            // prune this whole subtree
+    for (const Node* childNode = node->firstChild; childNode != nullptr;
+         childNode = childNode->nextSibling) {
+        int currentWordLength = wordLength;
+        bool subtreeViable = true;
+        for (int labelIndex = 0; labelIndex < childNode->labelLen && subtreeViable;
+             labelIndex++) {
+            currentWordBuffer[currentWordLength] = childNode->label[labelIndex];
+            computeRow(distanceRows[currentWordLength],
+                       distanceRows[currentWordLength + 1],
+                       childNode->label[labelIndex], inputWord, inputWordLength,
+                       currentWordLength + 1);
+            currentWordLength++;
+            int minimumRowDistance = distanceRows[currentWordLength][0];
+            for (int prefixLength = 1; prefixLength <= inputWordLength; prefixLength++)
+                if (distanceRows[currentWordLength][prefixLength] < minimumRowDistance)
+                    minimumRowDistance = distanceRows[currentWordLength][prefixLength];
+            if (minimumRowDistance > maxEditDistance) subtreeViable = false;
         }
-        if (alive) walk(c, d, buf, typo, tlen, maxEdits, k, out, cnt, rows);
+        if (subtreeViable) {
+            walk(childNode, currentWordLength, currentWordBuffer, inputWord,
+                 inputWordLength, maxEditDistance, maxMatches, matches, matchCount,
+                 distanceRows);
+        }
     }
 }
 
-int Trie::suggest(const char* typo, int maxEdits, int k, Match out[]) const {
-    if (k <= 0 || maxEdits < 0 || !isValidWord(typo)) return 0;
-    int tlen = strlen(typo);
+int Trie::suggest(const char* inputWord, int maxEditDistance,
+                  int maxMatches, Match matches[]) const {
+    if (maxMatches <= 0 || maxEditDistance < 0 || !isValidWord(inputWord)) return 0;
+    int inputWordLength = strlen(inputWord);
 
-    int rows[MAXLEN + 2][MAXLEN + 1];
-    for (int j = 0; j <= tlen; j++) rows[0][j] = j;     // empty word vs typo prefix
+    int distanceRows[MAXLEN + 2][MAXLEN + 1];
+    for (int prefixLength = 0; prefixLength <= inputWordLength; prefixLength++)
+        distanceRows[0][prefixLength] = prefixLength;
 
-    char buf[MAXLEN + 2];
-    int cnt = 0;
-    walk(root, 0, buf, typo, tlen, maxEdits, k, out, cnt, rows);
-    return cnt;
+    char currentWordBuffer[MAXLEN + 2];
+    int matchCount = 0;
+    walk(root, 0, currentWordBuffer, inputWord, inputWordLength, maxEditDistance,
+         maxMatches, matches, matchCount, distanceRows);
+    return matchCount;
 }
 
 // ======================================================================
@@ -357,106 +401,119 @@ int Trie::suggest(const char* typo, int maxEdits, int k, Match out[]) const {
 // ======================================================================
 
 int Trie::loadFile(const char* path) {
-    ifstream in(path);
-    if (!in) return -1;
-    char line[256];
-    int loaded = 0;
-    while (in.getline(line, 256)) {
-        int i = 0;
-        while (line[i] == ' ' || line[i] == '\t') i++;
-        char word[MAXLEN + 2];
-        int w = 0;
-        while (line[i] != '\0' && line[i] != ' ' && line[i] != '\t' &&
-               line[i] != '\r' && w < MAXLEN + 1) {
-            char ch = line[i];
-            if (ch >= 'A' && ch <= 'Z') ch = ch - 'A' + 'a';
-            word[w++] = ch;
-            i++;
+    ifstream inputFile(path);
+    if (!inputFile) return -1;
+    char lineBuffer[256];
+    int loadedWordCount = 0;
+    while (inputFile.getline(lineBuffer, 256)) {
+        int lineIndex = 0;
+        while (lineBuffer[lineIndex] == ' ' || lineBuffer[lineIndex] == '\t') lineIndex++;
+        char parsedWord[MAXLEN + 2];
+        int wordLength = 0;
+        while (lineBuffer[lineIndex] != '\0' && lineBuffer[lineIndex] != ' ' &&
+               lineBuffer[lineIndex] != '\t' && lineBuffer[lineIndex] != '\r' &&
+               wordLength < MAXLEN + 1) {
+            char character = lineBuffer[lineIndex];
+            if (character >= 'A' && character <= 'Z')
+                character = character - 'A' + 'a';
+            parsedWord[wordLength++] = character;
+            lineIndex++;
         }
-        word[w] = '\0';
-        while (line[i] == ' ' || line[i] == '\t') i++;
-        int freq = atoi(line + i);
-        if (freq <= 0) freq = 1;
-        if (insert(word, freq)) loaded++;
+        parsedWord[wordLength] = '\0';
+        while (lineBuffer[lineIndex] == ' ' || lineBuffer[lineIndex] == '\t') lineIndex++;
+        int frequency = atoi(lineBuffer + lineIndex);
+        if (frequency <= 0) frequency = 1;
+        if (insert(parsedWord, frequency)) loadedWordCount++;
     }
-    return loaded;
+    return loadedWordCount;
 }
 
-static void stats(const Node* n, int& nodes, int& words, long long& bytes) {
-    nodes++;
-    if (n->freq > 0) words++;
-    bytes += (long long)sizeof(Node) + n->labelLen + 1;
-    for (const Node* c = n->firstChild; c != nullptr; c = c->nextSibling)
-        stats(c, nodes, words, bytes);
+static void stats(const Node* node, int& nodeCount, int& wordCount,
+                  long long& totalMemoryBytes) {
+    nodeCount++;
+    if (node->freq > 0) wordCount++;
+    totalMemoryBytes += (long long)sizeof(Node) + node->labelLen + 1;
+    for (const Node* childNode = node->firstChild; childNode != nullptr;
+         childNode = childNode->nextSibling) {
+        stats(childNode, nodeCount, wordCount, totalMemoryBytes);
+    }
 }
 
 int Trie::wordCount() const {
-    int nodes = 0, words = 0;
-    long long bytes = 0;
-    stats(root, nodes, words, bytes);
-    return words;
+    int totalNodeCount = 0;
+    int totalWordCount = 0;
+    long long totalMemoryBytes = 0;
+    stats(root, totalNodeCount, totalWordCount, totalMemoryBytes);
+    return totalWordCount;
 }
 
 int Trie::nodeCount() const {
-    int nodes = 0, words = 0;
-    long long bytes = 0;
-    stats(root, nodes, words, bytes);
-    return nodes - 1;
+    int totalNodeCount = 0;
+    int totalWordCount = 0;
+    long long totalMemoryBytes = 0;
+    stats(root, totalNodeCount, totalWordCount, totalMemoryBytes);
+    return totalNodeCount - 1;
 }
 
 long long Trie::memoryBytes() const {
-    int nodes = 0, words = 0;
-    long long bytes = 0;
-    stats(root, nodes, words, bytes);
-    return bytes;
+    int totalNodeCount = 0;
+    int totalWordCount = 0;
+    long long totalMemoryBytes = 0;
+    stats(root, totalNodeCount, totalWordCount, totalMemoryBytes);
+    return totalMemoryBytes;
 }
 
-static bool check(const Node* n, bool isRoot) {
+static bool check(const Node* node, bool isRoot) {
     if (isRoot) {
-        if (n->labelLen != 0 || n->freq != 0) return false;
+        if (node->labelLen != 0 || node->freq != 0) return false;
     } else {
-        if (n->labelLen < 1 || (int)strlen(n->label) != n->labelLen) return false;
-        for (int i = 0; i < n->labelLen; i++)
-            if (n->label[i] < 'a' || n->label[i] > 'z') return false;
-        if (n->freq < 0) return false;
+        if (node->labelLen < 1 || (int)strlen(node->label) != node->labelLen) return false;
+        for (int labelIndex = 0; labelIndex < node->labelLen; labelIndex++)
+            if (node->label[labelIndex] < 'a' || node->label[labelIndex] > 'z')
+                return false;
+        if (node->freq < 0) return false;
     }
-    int kids = 0;
-    char last = '\0';
-    for (const Node* c = n->firstChild; c != nullptr; c = c->nextSibling) {
-        if (c->labelLen < 1) return false;
+    int childCount = 0;
+    char previousChildInitial = '\0';
+    for (const Node* childNode = node->firstChild; childNode != nullptr;
+         childNode = childNode->nextSibling) {
+        if (childNode->labelLen < 1) return false;
         // sorted by first letter and all first letters different
-        if (kids > 0 && c->label[0] <= last) return false;
-        last = c->label[0];
-        kids++;
-        if (!check(c, false)) return false;
+        if (childCount > 0 && childNode->label[0] <= previousChildInitial) return false;
+        previousChildInitial = childNode->label[0];
+        childCount++;
+        if (!check(childNode, false)) return false;
     }
     // a non-root, non-word node must be a real branch point
-    if (!isRoot && n->freq == 0 && kids < 2) return false;
+    if (!isRoot && node->freq == 0 && childCount < 2) return false;
     return true;
 }
 
 bool Trie::checkInvariants() const { return check(root, true); }
 
 // Draws the tree with branch lines. prefix holds the "|   " / "    " columns of the
-// ancestors (plen characters long); the last child of a node gets "`-- ".
-static void printNode(const Node* n, char* prefix, int plen) {
-    for (const Node* c = n->firstChild; c != nullptr; c = c->nextSibling) {
-        bool last = (c->nextSibling == nullptr);
-        cout << prefix << (last ? "`-- " : "|-- ") << c->label;
-        if (c->freq > 0) cout << " (" << c->freq << ")";
+// ancestors (prefixLength characters long); the last child gets "`-- ".
+static void printNode(const Node* node, char* branchPrefix, int prefixLength) {
+    for (const Node* childNode = node->firstChild; childNode != nullptr;
+         childNode = childNode->nextSibling) {
+        bool isLastChild = (childNode->nextSibling == nullptr);
+        cout << branchPrefix << (isLastChild ? "`-- " : "|-- ") << childNode->label;
+        if (childNode->freq > 0) cout << " (" << childNode->freq << ")";
         cout << "\n";
 
-        const char* ext = last ? "    " : "|   ";     // column for this child's own children
-        for (int i = 0; i < 4; i++) prefix[plen + i] = ext[i];
-        prefix[plen + 4] = '\0';
-        printNode(c, prefix, plen + 4);
-        prefix[plen] = '\0';                          // undo before the next sibling
+        const char* childPrefixExtension = isLastChild ? "    " : "|   ";
+        for (int extensionIndex = 0; extensionIndex < 4; extensionIndex++)
+            branchPrefix[prefixLength + extensionIndex] =
+                childPrefixExtension[extensionIndex];
+        branchPrefix[prefixLength + 4] = '\0';
+        printNode(childNode, branchPrefix, prefixLength + 4);
+        branchPrefix[prefixLength] = '\0';
     }
 }
 
 void Trie::print() const {
-    char prefix[4 * MAXLEN + 8];
-    prefix[0] = '\0';
+    char branchPrefix[4 * MAXLEN + 8];
+    branchPrefix[0] = '\0';
     cout << "(root)\n";
-    printNode(root, prefix, 0);
+    printNode(root, branchPrefix, 0);
 }

@@ -6,130 +6,151 @@
 using namespace std;
 
 // Read one line. Returns false at end of input.
-bool readLine(const char* prompt, char* buf, int n) {
+bool readLine(const char* prompt, char* buffer, int bufferCapacity) {
     cout << prompt;
-    if (!cin.getline(buf, n)) {
+    if (!cin.getline(buffer, bufferCapacity)) {
         if (cin.eof()) return false;
         cin.clear();                    // line was too long: skip the rest of it
         cin.ignore(10000, '\n');
-        buf[0] = '\0';
+        buffer[0] = '\0';
     }
     return true;
 }
 
 // lower-case the text and strip trailing spaces / '\r'
-void clean(char* s) {
-    for (char* p = s; *p; p++)
-        if (*p >= 'A' && *p <= 'Z') *p = *p - 'A' + 'a';
-    int n = strlen(s);
-    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\r' || s[n - 1] == '\t')) s[--n] = '\0';
+void clean(char* text) {
+    for (char* character = text; *character; character++)
+        if (*character >= 'A' && *character <= 'Z')
+            *character = *character - 'A' + 'a';
+    int textLength = strlen(text);
+    while (textLength > 0 &&
+           (text[textLength - 1] == ' ' || text[textLength - 1] == '\r' ||
+            text[textLength - 1] == '\t')) {
+        text[--textLength] = '\0';
+    }
 }
 
-void typeWord(Trie& t) {
-    char w[128];
-    if (!readLine("Type a word or prefix: ", w, 128)) return;
-    clean(w);
-    if (!isValidWord(w)) {
+void typeWord(Trie& trie) {
+    char inputWord[128];
+    if (!readLine("Type a word or prefix: ", inputWord, 128)) return;
+    clean(inputWord);
+    if (!isValidWord(inputWord)) {
         cout << "Use letters a-z only, 1 to " << MAXLEN << " letters.\n";
         return;
     }
 
-    Match comp[5], fix[5], shown[10];
-    int total = 0;
+    Match completionMatches[5], correctionMatches[5], displayedMatches[10];
+    int displayedMatchCount = 0;
 
-    int nc = t.complete(w, 5, comp);
-    if (nc > 0) {
+    int completionCount = trie.complete(inputWord, 5, completionMatches);
+    if (completionCount > 0) {
         cout << "Completions:\n";
-        for (int i = 0; i < nc; i++) {
-            shown[total++] = comp[i];
-            cout << "  " << total << ") " << comp[i].word << "  (used " << comp[i].freq << "x)\n";
+        for (int matchIndex = 0; matchIndex < completionCount; matchIndex++) {
+            displayedMatches[displayedMatchCount++] = completionMatches[matchIndex];
+            cout << "  " << displayedMatchCount << ") "
+                 << completionMatches[matchIndex].word << "  (used "
+                 << completionMatches[matchIndex].freq << "x)\n";
         }
     }
 
-    if (!t.contains(w)) {               // autocorrect only for unknown words
-        int nf = t.suggest(w, 2, 5, fix);
-        bool header = false;
-        for (int i = 0; i < nf; i++) {
-            bool dup = false;           // skip words already listed as completions
-            for (int j = 0; j < nc; j++)
-                if (strcmp(fix[i].word, comp[j].word) == 0) dup = true;
-            if (dup) continue;
-            if (!header) { cout << "Did you mean:\n"; header = true; }
-            shown[total++] = fix[i];
-            cout << "  " << total << ") " << fix[i].word << "  (" << fix[i].dist
-                 << " edit" << (fix[i].dist == 1 ? "" : "s") << ", used " << fix[i].freq << "x)\n";
+    if (!trie.contains(inputWord)) {
+        int correctionCount = trie.suggest(inputWord, 2, 5, correctionMatches);
+        bool hasSuggestionHeader = false;
+        for (int matchIndex = 0; matchIndex < correctionCount; matchIndex++) {
+            bool alreadyShown = false;
+            for (int completionIndex = 0; completionIndex < completionCount;
+                 completionIndex++) {
+                if (strcmp(correctionMatches[matchIndex].word,
+                           completionMatches[completionIndex].word) == 0) {
+                    alreadyShown = true;
+                }
+            }
+            if (alreadyShown) continue;
+            if (!hasSuggestionHeader) {
+                cout << "Did you mean:\n";
+                hasSuggestionHeader = true;
+            }
+            displayedMatches[displayedMatchCount++] = correctionMatches[matchIndex];
+            cout << "  " << displayedMatchCount << ") "
+                 << correctionMatches[matchIndex].word << "  ("
+                 << correctionMatches[matchIndex].dist
+                 << " edit" << (correctionMatches[matchIndex].dist == 1 ? "" : "s")
+                 << ", used " << correctionMatches[matchIndex].freq << "x)\n";
         }
     }
 
-    if (total == 0) {
+    if (displayedMatchCount == 0) {
         cout << "No suggestions. You can add it with option 2.\n";
         return;
     }
 
-    char pick[16];
-    if (!readLine("Pick a number (Enter = none): ", pick, 16)) return;
-    int p = atoi(pick);
-    if (p >= 1 && p <= total) {
-        t.bump(shown[p - 1].word);
-        cout << "Picked \"" << shown[p - 1].word << "\", now used "
-             << t.getFreq(shown[p - 1].word) << "x.\n";
+    char selectionBuffer[16];
+    if (!readLine("Pick a number (Enter = none): ", selectionBuffer, 16)) return;
+    int selectedNumber = atoi(selectionBuffer);
+    if (selectedNumber >= 1 && selectedNumber <= displayedMatchCount) {
+        const char* selectedWord = displayedMatches[selectedNumber - 1].word;
+        trie.bump(selectedWord);
+        cout << "Picked \"" << selectedWord << "\", now used "
+             << trie.getFreq(selectedWord) << "x.\n";
     }
 }
 
-void addWord(Trie& t) {
-    char w[128], f[32];
-    if (!readLine("New word: ", w, 128)) return;
-    clean(w);
-    if (!readLine("Frequency (Enter = 1): ", f, 32)) return;
-    int freq = atoi(f);
-    if (freq <= 0) freq = 1;
-    if (t.insert(w, freq)) cout << "Added \"" << w << "\" with frequency " << freq << ".\n";
+void addWord(Trie& trie) {
+    char wordBuffer[128], frequencyBuffer[32];
+    if (!readLine("New word: ", wordBuffer, 128)) return;
+    clean(wordBuffer);
+    if (!readLine("Frequency (Enter = 1): ", frequencyBuffer, 32)) return;
+    int frequency = atoi(frequencyBuffer);
+    if (frequency <= 0) frequency = 1;
+    if (trie.insert(wordBuffer, frequency))
+        cout << "Added \"" << wordBuffer << "\" with frequency " << frequency << ".\n";
     else cout << "Not added: use letters a-z only, 1 to " << MAXLEN << " letters.\n";
 }
 
-void eraseWord(Trie& t) {
-    char w[128];
-    if (!readLine("Word to erase: ", w, 128)) return;
-    clean(w);
-    if (t.erase(w)) cout << "Erased \"" << w << "\".\n";
-    else cout << "\"" << w << "\" is not in the dictionary.\n";
+void eraseWord(Trie& trie) {
+    char wordBuffer[128];
+    if (!readLine("Word to erase: ", wordBuffer, 128)) return;
+    clean(wordBuffer);
+    if (trie.erase(wordBuffer)) cout << "Erased \"" << wordBuffer << "\".\n";
+    else cout << "\"" << wordBuffer << "\" is not in the dictionary.\n";
 }
 
-void loadWords(Trie& t) {
+void loadWords(Trie& trie) {
     char path[256];
     if (!readLine("File path (one word per line, optional frequency): ", path, 256)) return;
-    int n = t.loadFile(path);
-    if (n < 0) cout << "Could not open that file.\n";
-    else cout << "Loaded " << n << " words.\n";
+    int loadedWordCount = trie.loadFile(path);
+    if (loadedWordCount < 0) cout << "Could not open that file.\n";
+    else cout << "Loaded " << loadedWordCount << " words.\n";
 }
 
-void showStats(const Trie& t) {
-    cout << "Words: " << t.wordCount() << ", nodes: " << t.nodeCount()
-         << ", memory: " << t.memoryBytes() << " bytes\n";
-    cout << "Invariants: " << (t.checkInvariants() ? "OK" : "BROKEN") << "\n";
+void showStats(const Trie& trie) {
+    cout << "Words: " << trie.wordCount() << ", nodes: " << trie.nodeCount()
+         << ", memory: " << trie.memoryBytes() << " bytes\n";
+    cout << "Invariants: " << (trie.checkInvariants() ? "OK" : "BROKEN") << "\n";
 }
 
 int main() {
-    Trie t;
-    const char* starter[] = {"car", "card", "care", "cat", "dot", "dog", "door",
-                             "apple", "apply", "application", "apt", "banana"};
-    const int startFreq[] = {5, 7, 4, 3, 2, 6, 3, 9, 4, 6, 1, 8};
-    for (int i = 0; i < 12; i++) t.insert(starter[i], startFreq[i]);
+    Trie trie;
+    const char* starterWords[] = {"car", "card", "care", "cat", "dot", "dog", "door",
+                                  "apple", "apply", "application", "apt", "banana"};
+    const int starterFrequencies[] = {5, 7, 4, 3, 2, 6, 3, 9, 4, 6, 1, 8};
+    for (int wordIndex = 0; wordIndex < 12; wordIndex++)
+        trie.insert(starterWords[wordIndex], starterFrequencies[wordIndex]);
 
     cout << "Autocomplete + autocorrect demo (starter dictionary loaded)\n";
-    char line[64];
+    char inputBuffer[64];
     while (true) {
         cout << "\n1) Type a word   2) Add word   3) Erase word\n"
                 "4) Show tree     5) Load file   6) Stats    0) Exit\n";
-        if (!readLine("> ", line, 64)) break;
-        int choice = atoi(line);
-        if (line[0] == '0') break;
-        else if (choice == 1) typeWord(t);
-        else if (choice == 2) addWord(t);
-        else if (choice == 3) eraseWord(t);
-        else if (choice == 4) t.print();
-        else if (choice == 5) loadWords(t);
-        else if (choice == 6) showStats(t);
+        if (!readLine("> ", inputBuffer, 64)) break;
+        int menuChoice = atoi(inputBuffer);
+        if (inputBuffer[0] == '0') break;
+        else if (menuChoice == 1) typeWord(trie);
+        else if (menuChoice == 2) addWord(trie);
+        else if (menuChoice == 3) eraseWord(trie);
+        else if (menuChoice == 4) trie.print();
+        else if (menuChoice == 5) loadWords(trie);
+        else if (menuChoice == 6) showStats(trie);
         else cout << "Unknown option.\n";
     }
     cout << "Bye.\n";

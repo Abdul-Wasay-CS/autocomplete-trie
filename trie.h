@@ -29,30 +29,31 @@ struct Match {
 };
 
 // True if w is 1..MAXLEN letters, all in a-z.
-bool isValidWord(const char* w);
+bool isValidWord(const char* word);
 
 // Ordering of results: smaller dist first, then higher freq, then alphabetical.
-bool matchBetter(const Match& a, const Match& b);
+bool matchBetter(const Match& firstMatch, const Match& secondMatch);
 
-// Keep the best k matches in out[] (sorted best-first). n = how many are stored now.
-void offerMatch(Match out[], int& n, int k, const char* word, int freq, int dist);
+// Keep the best maxMatches in matches[] (sorted best-first). matchCount is the stored count.
+void offerMatch(Match matches[], int& matchCount, int maxMatches,
+                const char* candidateWord, int frequency, int editDistance);
 
 class Trie {
 public:
     Trie();
     ~Trie();
 
-    bool insert(const char* word, int freq);   // freq >= 1; overwrites if word exists
+    bool insert(const char* word, int frequency); // frequency >= 1; overwrites if word exists
     bool contains(const char* word) const;
     int  getFreq(const char* word) const;      // 0 if not a word
     bool bump(const char* word);               // freq + 1, false if not a word
     bool erase(const char* word);              // false if not a word
 
-    // Up to k words starting with prefix, best first. Returns how many. out needs room for k.
-    int complete(const char* prefix, int k, Match out[]) const;
+    // Up to maxMatches words starting with prefix, best first. Returns how many. matches needs room.
+    int complete(const char* prefix, int maxMatches, Match matches[]) const;
 
-    // Up to k words within maxEdits (plain Levenshtein), best first. Returns how many.
-    int suggest(const char* typo, int maxEdits, int k, Match out[]) const;
+    // Up to maxMatches words within maxEditDistance (plain Levenshtein), best first.
+    int suggest(const char* inputWord, int maxEditDistance, int maxMatches, Match matches[]) const;
 
     int  loadFile(const char* path);           // lines: "word" or "word freq". -1 if unreadable
     int  wordCount() const;
